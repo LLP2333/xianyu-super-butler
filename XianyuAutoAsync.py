@@ -1340,6 +1340,50 @@ class XianyuLive:
         }
         return isinstance(message, str) and message.strip() in auto_delivery_messages
 
+    async def _deliver_if_detail_shows_paid(self, websocket, message: dict, order_id: str,
+                                            order_detail: dict, item_id: str, msg_time: str):
+        """兜底：订单详情确认已付款待发货、但付款消息没走到发货流程时，补触发自动发货。
+
+        付款消息可能漏收（例如和「已拍下」同包推送），只要还能拉到订单详情就能补上。
+        付款消息本身仍走原来的触发路径；重复发货由订单锁、冷却期和 system_shipped 拦住。
+        """
+        try:
+            if not isinstance(order_detail, dict) or order_detail.get('order_status') != 'pending_ship':
+                return
+            message_1 = message.get("1") if isinstance(message, dict) else None
+            if not isinstance(message_1, dict) or not isinstance(message_1.get("10"), dict):
+                return
+            message_10 = message_1["10"]
+            # 只在「已拍下」卡片上兜底：这正是付款消息会和它同包而被漏掉的场景；
+            # 付款消息本身走原触发路径，其他消息不补发，避免对无规则商品反复通知。
+            if self._extract_order_event_status(message) != 'processing':
+                return
+            buyer_id = str(message_10.get("senderUserId") or "")
+            if not buyer_id or buyer_id == str(self.myid):
+                return
+            chat_id_raw = str(message_1.get("2", ""))
+            chat_id = chat_id_raw.split('@')[0]
+            if not chat_id or not item_id:
+                return
+            if self.is_lock_held(order_id) or not self.can_auto_delivery(order_id):
+                return
+
+            from app.db_manager import db_manager
+            stored = db_manager.get_order_by_id(order_id) or {}
+            if stored.get('system_shipped'):
+                return
+
+            buyer_name = message_10.get("senderNick", message_10.get("reminderTitle", "未知用户"))
+            logger.warning(
+                f'[{msg_time}] 【{self.cookie_id}】订单 {order_id} 详情显示已付款待发货，'
+                f'但未收到付款消息，补触发自动发货'
+            )
+            await self._handle_auto_delivery(
+                websocket, message, buyer_name, buyer_id, item_id, chat_id, msg_time
+            )
+        except Exception as e:
+            logger.error(f"【{self.cookie_id}】订单 {order_id} 兜底自动发货检查失败: {self._safe_str(e)}")
+
     def _is_system_or_order_event(self, message: str) -> bool:
         """统一识别需要绕过普通自动回复链路的系统和订单事件。"""
         try:
@@ -7590,11 +7634,20 @@ class XianyuLive:
                 logger.debug(f"【{self.cookie_id}】非同步包消息，跳过处理")
                 return
 
-            # 获取并解密数据
-            sync_data = message_data["body"]["syncPushPackage"]["data"][0]
+            # 一个同步包可能同时带多条消息：买家拍下后立刻付款时，「已拍下」和「已付款」
+            # 会一起推送。只处理第一条会丢掉付款消息，导致自动发货不触发，所以逐条处理。
+            for sync_data in message_data["body"]["syncPushPackage"]["data"]:
+                await self._handle_sync_item(sync_data, websocket, message_data)
 
+        except Exception as e:
+            logger.error(f"处理消息时发生错误: {self._safe_str(e)}")
+            logger.warning(f"原始消息: {message_data}")
+
+    async def _handle_sync_item(self, sync_data, websocket, message_data):
+        """处理同步包中的单条消息；单条出错不影响同一包里的其他消息。"""
+        try:
             # 检查是否有必要的字段
-            if "data" not in sync_data:
+            if not isinstance(sync_data, dict) or "data" not in sync_data:
                 logger.warning("同步包中无data字段")
                 return
 
@@ -7723,6 +7776,9 @@ class XianyuLive:
                             order_detail = await self.fetch_order_detail_info(order_id, temp_item_id, temp_user_id)
                             if order_detail:
                                 logger.info(f'[{msg_time}] 【{self.cookie_id}】✅ 订单详情获取成功: {order_id}')
+                                await self._deliver_if_detail_shows_paid(
+                                    websocket, message, order_id, order_detail, temp_item_id, msg_time
+                                )
                             else:
                                 logger.warning(f'[{msg_time}] 【{self.cookie_id}】⚠️ 订单详情获取失败: {order_id}')
 
