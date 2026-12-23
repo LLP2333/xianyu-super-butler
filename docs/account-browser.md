@@ -118,6 +118,10 @@ NAS 使用 `docker-compose.nas.yml`，设置正确宿主机配置路径、绑定
 
 系统配置 → 账号与同步 → 原生浏览器访问地址，可选择本地地址或自定义 HTTP/HTTPS 根地址（例如 `https://browser.example.com`）。空配置使用部署环境的本地地址；自定义地址同时用于弹窗显示和一次性桌面授权链接，不改变内部 CDP 连接。域名需要配置 HTTPS，反向代理通过 HTTP 和 WebSocket 转发到同一个原生浏览器的 3000 端口，不支持子路径部署。保存后重新打开桌面即可生效。
 
+### Caddy 双域名
+
+参见[双域名与迁移](deployment.md#双域名与迁移)。管家使用 `https://fish.example.com`，桌面地址填写 `https://browser.example.com/`。两者分别代理到各自的根路径。变更域名后重新从管家打开桌面，旧域名下的桌面会话不会转移。
+
 ### Cloudflare Tunnel
 
 ```text

@@ -7,6 +7,7 @@ README 只保留最短路径，这里放完整细节。
 - [滑块与人机验证](#滑块与人机验证)
 - [部署失败排查](#部署失败排查)
 - [使用流程](#使用流程)
+- [双域名与迁移](#双域名与迁移)
 - [更新](#更新)
 - [数据与安全](#数据与安全)
 
@@ -116,6 +117,74 @@ curl http://localhost:8080/health
 「设置 → 访问与安全」里的「允许用户注册」控制登录页是否出现注册入口；
 「注册邮箱验证」控制注册是否必须填邮箱验证码。验证码依赖「邮件服务」里的 SMTP 配置，
 未配置 SMTP 时请关闭「注册邮箱验证」，否则用户收不到验证码、无法完成注册。
+
+## 双域名与迁移
+
+以下示例使用预构建镜像和已有的 Caddy。两个域名都指向入口服务器，只对外开放 Web 入口的 TCP 80 和 443。管家可管理宿主机 Docker，公开前务必更换默认密码，关闭不需要的注册入口。
+
+```text
+/opt/xianyu/
+├── docker-compose.nas.yml          # 部署副本，设置镜像、网络和端口
+├── deploy/account-browser/cdp.conf # 宿主机只读挂载的调试配置
+├── data/                           # SQLite 数据库及 account_browsers/installation-id
+├── backups/                        # 应用备份
+└── logs/                           # 运行日志
+Docker 命名卷
+└── xianyu-browser-…-config         # 当前 Chrome 的 /config 资料
+```
+
+在部署副本中将 `8080:8080` 改为 `127.0.0.1:8080:8080`，保持 `ACCOUNT_BROWSER_BIND=127.0.0.1`。从部署目录运行 Compose。在 Linux 上使用独立的 Caddy 项目，入口与管家分别启停。将以下内容保存为 `/opt/caddy/config/sites/xianyu.caddy`，替换示例域名：
+
+```caddyfile
+fish.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+
+browser.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+已有独立入口时，确认主配置有 `import sites/*.caddy` 且使用主机网络。保留其他站点、证书和原有配置。新建入口时使用以下结构：
+
+```text
+/opt/caddy/
+├── compose.yml                # 独立运行入口
+├── config/Caddyfile           # 内容为 import sites/*.caddy
+├── config/sites/xianyu.caddy  # 管家与桌面的域名路由
+├── data/                      # 证书及续期状态
+└── state/                     # 运行配置
+```
+
+```yaml
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./config:/etc/caddy:ro
+      - ./data:/data
+      - ./state:/config
+```
+
+Caddy 通过宿主机回环端口访问管家和桌面，无需加入浏览器网络。不要转发调试端口。首次启动在 `/opt/caddy` 执行 `docker compose up -d`。已有入口新增或修改路由时执行：
+
+```bash
+cd /opt/caddy
+docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile &&
+  docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile
+```
+
+在[系统配置中填写桌面地址](account-browser.md#本地与外网地址)。管家部署目录中执行 `docker compose -f docker-compose.nas.yml stop` 可停止管家，正常关闭时也会停止账号浏览器。执行 `docker compose -f docker-compose.nas.yml up -d` 恢复。其他站点不受影响。停止共享入口会中断所有站点的 HTTPS 访问。
+
+### 从另一台主机迁入
+
+1. 预先拉取目标架构的管家与 Chrome 镜像，尽量保持版本一致。通过 `docker inspect` 核对当前浏览器挂到 `/config` 的卷名，再用 `docker volume inspect` 记录该卷的标签。不要按时间猜测哪个卷正在使用。
+2. 停止源管家，确认 Chrome 已退出。保留源端文件和卷，离线复制部署目录及当前资料卷，保留文件属主和权限。目标端按原名和原标签创建卷并恢复内容。部署 ID、账号归属标签和资料卷必须匹配。
+3. 更新宿主机配置路径，核对网络、镜像和端口。检查 SQLite 完整性后启动目标管家，同一账号只运行一套实例。
+4. 检查管家 `/health`，再从账号管理打开桌面，验证画面、输入和消息连接。换机后可能需要重新登录。直接访问桌面域名时未授权是预期行为，浏览器未运行时代理可能返回 502。
+5. 如需回退，先停目标实例，核对切换后是否有新订单和写入，再决定如何同步数据并恢复源端。不要直接覆盖新数据。
 
 ## 更新
 

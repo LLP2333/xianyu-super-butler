@@ -108,38 +108,33 @@ docker run -d --name xianyu-butler \
   ghcr.io/23star/xianyu-super-butler:latest
 ```
 
-浏览器打开 `http://服务器IP:8080` 即可。数据都在当前目录的 `data` / `logs` / `backups` 里，
-升级只需 `docker pull` 后重建容器，数据不丢。
+浏览器打开 `http://服务器IP:8080` 即可。业务数据在当前目录的 `data` / `logs` / `backups` 里，
+原生浏览器的资料另存于 Docker 命名卷，迁移前请一并备份。
 
 Windows PowerShell 把 `$(pwd)` 换成 `${PWD}`，续行的 `\` 换成反引号 `` ` ``。
 
 ### Docker Compose（推荐长期使用）
 
+下载当前分支的源码，在项目根目录操作。首次启动前，在部署副本中修改 `ADMIN_PASSWORD`。已有数据库请在管家内改密。公网部署先阅读[双域名与迁移](docs/deployment.md#双域名与迁移)，限制端口绑定后再启动。
+
 ```bash
-git clone https://github.com/23Star/xianyu-super-butler.git
-cd xianyu-super-butler
+docker pull lscr.io/linuxserver/chrome:latest
+docker compose -f docker-compose.nas.yml config --quiet
 docker compose -f docker-compose.nas.yml up -d
 ```
 
-同样是预构建镜像，不在本机编译任何东西，支持 amd64 / arm64。相比上面一条命令，
-Compose 的好处是配置写在文件里、改起来清楚，升级也只有一行命令。
-
-该配置不依赖 `.env`，管理员账号密码在 `docker-compose.nas.yml` 里的 `CHANGE_ME` 处直接改。
+Compose 使用预构建镜像，支持 amd64 和 arm64。管家按需创建原生浏览器，浏览器镜像需要单独拉取。
 
 ### NAS 与低配设备（飞牛 fnOS、群晖、威联通、软路由、低配 VPS）
 
-**用上面那条命令，不要本地构建。**
+**使用上面的预构建镜像部署步骤。**
 
 `npm ci`、前端打包、Python 依赖编译和 Chromium 下载会同时抢占 CPU 和内存，
 轻则卡十几分钟，重则内存不足被杀，反复重启表现为「装不上、机器卡死」。
 预构建镜像已同时提供 amd64 和 arm64，绕开全部编译步骤。
 
-```bash
-docker compose -f docker-compose.nas.yml up -d
-```
-
 飞牛 fnOS、群晖等图形界面的 Docker 通常没地方放 `.env`，所以这份配置把变量直接写在
-compose 文件里，改完 `CHANGE_ME` 就能用。
+Compose 文件里。请确保宿主机上的 `ACCOUNT_BROWSER_CDP_CONFIG` 指向实际的 `cdp.conf` 绝对路径。
 
 ### Docker 本地构建（需要改代码时）
 
